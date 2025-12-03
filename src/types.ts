@@ -25,6 +25,7 @@ export interface Order {
 export interface OrderSummaryItem {
   dish: Dish;
   quantity: number;
+  users?: string[];
 }
 
 export interface TodayOrderSummary {

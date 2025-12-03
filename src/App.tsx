@@ -109,6 +109,10 @@ export const App: React.FC = () => {
   const [allowedUsers, setAllowedUsers] = useState<string[]>([]);
   const [categories, setCategories] = useState<{ id: CategoryId; name: string }[]>([]);
   const [dishes, setDishes] = useState<Dish[]>([]);
+  const [currentMinutes, setCurrentMinutes] = useState<number>(() => {
+    const now = new Date();
+    return now.getHours() * 60 + now.getMinutes();
+  });
 
   // Инициализация Telegram Web App
   useEffect(() => {
@@ -164,6 +168,17 @@ export const App: React.FC = () => {
     fetchData();
   }, []);
 
+  // Текущее время (для проверки, закрыт ли заказ)
+  useEffect(() => {
+    const updateTime = () => {
+      const now = new Date();
+      setCurrentMinutes(now.getHours() * 60 + now.getMinutes());
+    };
+
+    const id = window.setInterval(updateTime, 30_000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const currentUser = useMemo(getCurrentUser, []);
   const adminUser = useMemo(getAdminUser, []);
 
@@ -210,6 +225,7 @@ export const App: React.FC = () => {
 
   const handlePlaceOrder = () => {
     if (cart.length === 0) return;
+    if (isOrderClosed) return;
     const place = async () => {
       try {
         const res = await fetch(`${API_BASE_URL}/api/orders`, {
@@ -318,6 +334,16 @@ export const App: React.FC = () => {
       0
     ) ?? 0;
 
+  const isOrderClosed = useMemo(() => {
+    if (!orderSettings?.closeAt) return false;
+    const [hStr, mStr] = orderSettings.closeAt.split(":");
+    const h = Number(hStr);
+    const m = Number(mStr);
+    if (Number.isNaN(h) || Number.isNaN(m)) return false;
+    const closeMinutes = h * 60 + m;
+    return currentMinutes >= closeMinutes;
+  }, [orderSettings, currentMinutes]);
+
   const reloadTodaySummary = async () => {
     try {
       const res = await fetch(`${API_BASE_URL}/api/orders/summary-today`);
@@ -398,6 +424,7 @@ export const App: React.FC = () => {
           <CartView
             items={cart}
             total={totalCartPrice}
+            isClosed={isOrderClosed}
             onChangeQuantity={handleChangeQuantity}
             onRemove={handleRemoveFromCart}
             onPlaceOrder={handlePlaceOrder}
@@ -409,6 +436,7 @@ export const App: React.FC = () => {
             total={totalOrderPrice}
             summary={todaySummary}
             settings={orderSettings}
+            isClosed={isOrderClosed}
             onRemoveItem={handleRemoveItemFromOrder}
             onClear={handleClearOrder}
           />
@@ -516,6 +544,7 @@ const MenuView: React.FC<MenuViewProps> = ({
 interface CartViewProps {
   items: CartItem[];
   total: number;
+  isClosed: boolean;
   onChangeQuantity: (dishId: string, delta: number) => void;
   onRemove: (dishId: string) => void;
   onPlaceOrder: () => void;
@@ -524,6 +553,7 @@ interface CartViewProps {
 const CartView: React.FC<CartViewProps> = ({
   items,
   total,
+  isClosed,
   onChangeQuantity,
   onRemove,
   onPlaceOrder
@@ -581,8 +611,12 @@ const CartView: React.FC<CartViewProps> = ({
           <span>Итого:</span>
           <span className="total-value">{total} ₽</span>
         </div>
-        <button className="btn btn-primary btn-block" onClick={onPlaceOrder}>
-          Разместить заказ
+        <button
+          className="btn btn-primary btn-block"
+          onClick={onPlaceOrder}
+          disabled={isClosed}
+        >
+          {isClosed ? "Заказ закрыт" : "Разместить заказ"}
         </button>
       </section>
     </div>
@@ -594,6 +628,7 @@ interface CurrentOrderViewProps {
   total: number;
   summary: TodayOrderSummary | null;
   settings: OrderSettings | null;
+  isClosed: boolean;
   onRemoveItem: (dishId: string) => void;
   onClear: () => void;
 }
@@ -603,6 +638,7 @@ const CurrentOrderView: React.FC<CurrentOrderViewProps> = ({
   total,
   summary,
   settings,
+  isClosed,
   onRemoveItem,
   onClear
 }) => {
@@ -610,7 +646,12 @@ const CurrentOrderView: React.FC<CurrentOrderViewProps> = ({
     <div className="view">
       <section className="section">
         <h2 className="section-title">Ваш заказ</h2>
-        {order && order.items.length > 0 ? (
+        {isClosed ? (
+          <p className="card-subtext">
+            Время закрытия заказа прошло, изменения больше недоступны. Заказ
+            формируется в ресторане.
+          </p>
+        ) : order && order.items.length > 0 ? (
           <>
             <p className="section-subtitle">
               Создан:{" "}
@@ -647,7 +688,7 @@ const CurrentOrderView: React.FC<CurrentOrderViewProps> = ({
           <span>Итого:</span>
           <span className="total-value">{total} ₽</span>
         </div>
-        {order && order.items.length > 0 && (
+        {!isClosed && order && order.items.length > 0 && (
           <button className="btn btn-secondary btn-block" onClick={onClear}>
             Удалить заказ
           </button>
@@ -655,7 +696,10 @@ const CurrentOrderView: React.FC<CurrentOrderViewProps> = ({
       </section>
 
       <section className="section">
-        <h2 className="section-title">Общий заказ на сегодня</h2>
+        <h2 className="section-title">
+          Общий заказ на сегодня{" "}
+          {isClosed && <span className="badge badge--status">Заказывается</span>}
+        </h2>
         {settings?.closeAt && (
           <p className="section-subtitle">
             Заказ будет закрыт для изменений в {settings.closeAt}
@@ -671,6 +715,16 @@ const CurrentOrderView: React.FC<CurrentOrderViewProps> = ({
                     <p className="card-subtext">
                       {item.dish.price} ₽ × {item.quantity}
                     </p>
+                    {item.users && item.users.length > 0 && (
+                      <p className="card-subtext">
+                        Заказали:{" "}
+                        {item.users.map((u) => (
+                          <span key={u} className="tag">
+                            {u}
+                          </span>
+                        ))}
+                      </p>
+                    )}
                   </div>
                 </article>
               ))}
