@@ -1,21 +1,90 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { categories, dishes, allowedUsersMock } from "../../backend/mockData";
-import type { CartItem, Dish, Order } from "./types";
+import type { CartItem, Dish, Order, TelegramUser } from "./types";
 
 type TabId = "menu" | "cart" | "currentOrder" | "admin";
 
+/**
+ * Проверяет, запущено ли приложение в Telegram Web App
+ */
+const isTelegramWebApp = (): boolean => {
+  return typeof window !== "undefined" && 
+         typeof window.Telegram !== "undefined" && 
+         typeof window.Telegram.WebApp !== "undefined";
+};
+
+/**
+ * Получает пользователя из Telegram Web App
+ */
+const getTelegramUser = (): string | null => {
+  if (!isTelegramWebApp()) {
+    return null;
+  }
+  
+  const telegramUser = window.Telegram?.WebApp?.initDataUnsafe?.user;
+  if (!telegramUser) {
+    return null;
+  }
+  
+  // Используем username, если есть, иначе id
+  return telegramUser.username 
+    ? `@${telegramUser.username}` 
+    : String(telegramUser.id);
+};
+
+/**
+ * Получает пользователя из query параметра (для локального тестирования)
+ */
 const getQueryUser = (): string | null => {
   const params = new URLSearchParams(window.location.search);
   const userFromQuery = params.get("user");
   return userFromQuery;
 };
 
+/**
+ * Получает текущего пользователя
+ * Приоритет: Telegram Web App > query параметр > env переменная > "guest"
+ */
 const getCurrentUser = (): string => {
-  return getQueryUser() ?? (import.meta.env.VITE_CURRENT_USER as string) ?? "guest";
+  // Сначала проверяем Telegram Web App (для продакшена)
+  const telegramUser = getTelegramUser();
+  if (telegramUser) {
+    return telegramUser;
+  }
+  
+  // Затем query параметр (для локального тестирования)
+  const queryUser = getQueryUser();
+  if (queryUser) {
+    return queryUser;
+  }
+  
+  // Затем env переменная (для локального тестирования)
+  const envUser = import.meta.env.VITE_CURRENT_USER as string | undefined;
+  if (envUser) {
+    return envUser;
+  }
+  
+  // По умолчанию
+  return "guest";
 };
 
 const getAdminUser = (): string | null => {
   return (import.meta.env.VITE_ADMIN_USER as string) ?? null;
+};
+
+/**
+ * Нормализует идентификатор пользователя для сравнения
+ * Убирает @ из начала, если есть
+ */
+const normalizeUserIdentifier = (user: string): string => {
+  return user.startsWith("@") ? user.slice(1) : user;
+};
+
+/**
+ * Проверяет, совпадают ли два идентификатора пользователя
+ */
+const isSameUser = (user1: string, user2: string): boolean => {
+  return normalizeUserIdentifier(user1) === normalizeUserIdentifier(user2);
 };
 
 const createInitialOrder = (): Order | null => null;
@@ -26,11 +95,30 @@ export const App: React.FC = () => {
   const [currentOrder, setCurrentOrder] = useState<Order | null>(createInitialOrder);
   const [allowedUsers, setAllowedUsers] = useState<string[]>(allowedUsersMock);
 
+  // Инициализация Telegram Web App
+  useEffect(() => {
+    if (isTelegramWebApp()) {
+      window.Telegram?.WebApp?.ready();
+      // Расширяем приложение на весь экран
+      window.Telegram?.WebApp?.expand();
+    }
+  }, []);
+
   const currentUser = useMemo(getCurrentUser, []);
   const adminUser = useMemo(getAdminUser, []);
 
-  const isAllowed = allowedUsers.includes(currentUser);
-  const isAdmin = adminUser != null && currentUser === adminUser;
+  // Проверка доступа: проверяем как точное совпадение, так и нормализованное
+  const isAllowed = allowedUsers.some(
+    (allowedUser) => 
+      allowedUser === currentUser || 
+      isSameUser(allowedUser, currentUser)
+  );
+  
+  // Проверка админа: проверяем как точное совпадение, так и нормализованное
+  const isAdmin = adminUser != null && (
+    adminUser === currentUser || 
+    isSameUser(adminUser, currentUser)
+  );
 
   const handleAddToCart = (dish: Dish) => {
     setCart((prev) => {
@@ -200,14 +288,16 @@ export const App: React.FC = () => {
         >
           Заказ
         </button>
-        <button
-          className={`bottom-nav-btn ${
-            activeTab === "admin" ? "bottom-nav-btn--active" : ""
-          }`}
-          onClick={() => setActiveTab("admin")}
-        >
-          Админ
-        </button>
+        {isAdmin && (
+          <button
+            className={`bottom-nav-btn ${
+              activeTab === "admin" ? "bottom-nav-btn--active" : ""
+            }`}
+            onClick={() => setActiveTab("admin")}
+          >
+            Админ
+          </button>
+        )}
       </nav>
     </div>
   );
