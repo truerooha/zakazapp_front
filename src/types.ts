@@ -19,6 +19,28 @@ export interface Order {
   items: CartItem[];
   createdAt: string;
   status: "draft" | "placed";
+  userId?: string;
+}
+
+export interface OrderSummaryItem {
+  dish: Dish;
+  quantity: number;
+}
+
+export interface TodayOrderSummary {
+  items: OrderSummaryItem[];
+  baseTotal: number;
+  discountPercent: number;
+  discountAmount: number;
+  deliveryFee: number;
+  finalTotal: number;
+  closeAt: string | null;
+}
+
+export interface OrderSettings {
+  discountPercent: number;
+  deliveryFee: number;
+  closeAt: string | null;
 }
 
 // Типы для Telegram Web App API

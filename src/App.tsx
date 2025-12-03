@@ -4,7 +4,9 @@ import type {
   Dish,
   Order,
   CategoryId,
-  TelegramUser
+  TelegramUser,
+  TodayOrderSummary,
+  OrderSettings
 } from "./types";
 
 type TabId = "menu" | "cart" | "currentOrder" | "admin";
@@ -102,6 +104,8 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>("menu");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [currentOrder, setCurrentOrder] = useState<Order | null>(createInitialOrder);
+  const [todaySummary, setTodaySummary] = useState<TodayOrderSummary | null>(null);
+  const [orderSettings, setOrderSettings] = useState<OrderSettings | null>(null);
   const [allowedUsers, setAllowedUsers] = useState<string[]>([]);
   const [categories, setCategories] = useState<{ id: CategoryId; name: string }[]>([]);
   const [dishes, setDishes] = useState<Dish[]>([]);
@@ -119,15 +123,22 @@ export const App: React.FC = () => {
   useEffect(() => {
     const fetchData = async () => {
       try {
-        const [catsRes, dishesRes, allowedRes, latestOrderRes] =
+        const [catsRes, dishesRes, allowedRes, summaryRes, settingsRes] =
           await Promise.all([
             fetch(`${API_BASE_URL}/api/categories`),
             fetch(`${API_BASE_URL}/api/dishes`),
             fetch(`${API_BASE_URL}/api/allowed-users`),
-            fetch(`${API_BASE_URL}/api/orders/latest`)
+            fetch(`${API_BASE_URL}/api/orders/summary-today`),
+            fetch(`${API_BASE_URL}/api/order-settings`)
           ]);
 
-        if (!catsRes.ok || !dishesRes.ok || !allowedRes.ok || !latestOrderRes.ok) {
+        if (
+          !catsRes.ok ||
+          !dishesRes.ok ||
+          !allowedRes.ok ||
+          !summaryRes.ok ||
+          !settingsRes.ok
+        ) {
           // eslint-disable-next-line no-console
           console.error("Ошибка загрузки данных с бэкенда");
           return;
@@ -136,14 +147,14 @@ export const App: React.FC = () => {
         const cats = (await catsRes.json()) as { id: CategoryId; name: string }[];
         const dishList = (await dishesRes.json()) as Dish[];
         const allowed = (await allowedRes.json()) as string[];
-        const latestOrder = (await latestOrderRes.json()) as Order | null;
+        const summary = (await summaryRes.json()) as TodayOrderSummary;
+        const settings = (await settingsRes.json()) as OrderSettings;
 
         setCategories(cats);
         setDishes(dishList);
         setAllowedUsers(allowed);
-        if (latestOrder && latestOrder.items.length > 0) {
-          setCurrentOrder(latestOrder);
-        }
+        setTodaySummary(summary);
+        setOrderSettings(settings);
       } catch (e) {
         // eslint-disable-next-line no-console
         console.error("Ошибка запроса к API", e);
@@ -205,6 +216,7 @@ export const App: React.FC = () => {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            userId: currentUser,
             items: cart.map((item) => ({
               dishId: item.dish.id,
               quantity: item.quantity
@@ -218,6 +230,8 @@ export const App: React.FC = () => {
         }
         const created = (await res.json()) as Order;
         setCurrentOrder(created);
+        // После создания заказа перезагружаем сводку
+        void reloadTodaySummary();
         setCart([]);
         setActiveTab("currentOrder");
       } catch (e) {
@@ -256,6 +270,7 @@ export const App: React.FC = () => {
           return;
         }
         setCurrentOrder(null);
+        void reloadTodaySummary();
       } catch (e) {
         // eslint-disable-next-line no-console
         console.error("Ошибка запроса при удалении заказа", e);
@@ -302,6 +317,40 @@ export const App: React.FC = () => {
       (sum, item) => sum + item.dish.price * item.quantity,
       0
     ) ?? 0;
+
+  const reloadTodaySummary = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/orders/summary-today`);
+      if (!res.ok) return;
+      const data = (await res.json()) as TodayOrderSummary;
+      setTodaySummary(data);
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error("Ошибка обновления сводки заказа", e);
+    }
+  };
+
+  const handleAdminUpdateSettings = async (settings: OrderSettings) => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/api/order-settings`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(settings)
+      });
+      if (!res.ok) {
+        // eslint-disable-next-line no-console
+        console.error("Ошибка обновления настроек заказа");
+        return;
+      }
+      const updated = (await res.json()) as OrderSettings;
+      setOrderSettings(updated);
+      // Обновляем сводку, чтобы применились скидка и доставка
+      void reloadTodaySummary();
+    } catch (e) {
+      // eslint-disable-next-line no-console
+      console.error("Ошибка запроса при обновлении настроек заказа", e);
+    }
+  };
 
   if (!isAllowed) {
     return (
@@ -358,6 +407,8 @@ export const App: React.FC = () => {
           <CurrentOrderView
             order={currentOrder}
             total={totalOrderPrice}
+            summary={todaySummary}
+            settings={orderSettings}
             onRemoveItem={handleRemoveItemFromOrder}
             onClear={handleClearOrder}
           />
@@ -368,6 +419,8 @@ export const App: React.FC = () => {
             allowedUsers={allowedUsers}
             onAddUser={handleAdminAddUser}
             adminUser={adminUser}
+            settings={orderSettings}
+            onUpdateSettings={handleAdminUpdateSettings}
           />
         )}
       </main>
@@ -398,7 +451,7 @@ export const App: React.FC = () => {
           }`}
           onClick={() => setActiveTab("currentOrder")}
         >
-          Заказ
+          Заказы
         </button>
         {isAdmin && (
           <button
@@ -539,6 +592,8 @@ const CartView: React.FC<CartViewProps> = ({
 interface CurrentOrderViewProps {
   order: Order | null;
   total: number;
+  summary: TodayOrderSummary | null;
+  settings: OrderSettings | null;
   onRemoveItem: (dishId: string) => void;
   onClear: () => void;
 }
@@ -546,54 +601,106 @@ interface CurrentOrderViewProps {
 const CurrentOrderView: React.FC<CurrentOrderViewProps> = ({
   order,
   total,
+  summary,
+  settings,
   onRemoveItem,
   onClear
 }) => {
-  if (!order || order.items.length === 0) {
-    return (
-      <div className="view view--empty">
-        <p>Текущих заказов нет.</p>
-      </div>
-    );
-  }
-
   return (
     <div className="view">
       <section className="section">
-        <h2 className="section-title">Текущий заказ</h2>
-        <p className="section-subtitle">
-          Создан: {new Date(order.createdAt).toLocaleTimeString("ru-RU", {
-            hour: "2-digit",
-            minute: "2-digit"
-          })}
-        </p>
-        <div className="cards-list">
-          {order.items.map((item) => (
-            <article key={item.dish.id} className="card card--order">
-              <div className="card-order-main">
-                <h3 className="card-title">{item.dish.name}</h3>
-                <p className="card-subtext">
-                  {item.dish.price} ₽ × {item.quantity}
-                </p>
-              </div>
-              <button
-                className="btn btn-ghost"
-                onClick={() => onRemoveItem(item.dish.id)}
-              >
-                Удалить
-              </button>
-            </article>
-          ))}
-        </div>
+        <h2 className="section-title">Ваш заказ</h2>
+        {order && order.items.length > 0 ? (
+          <>
+            <p className="section-subtitle">
+              Создан:{" "}
+              {new Date(order.createdAt).toLocaleTimeString("ru-RU", {
+                hour: "2-digit",
+                minute: "2-digit"
+              })}
+            </p>
+            <div className="cards-list">
+              {order.items.map((item) => (
+                <article key={item.dish.id} className="card card--order">
+                  <div className="card-order-main">
+                    <h3 className="card-title">{item.dish.name}</h3>
+                    <p className="card-subtext">
+                      {item.dish.price} ₽ × {item.quantity}
+                    </p>
+                  </div>
+                  <button
+                    className="btn btn-ghost"
+                    onClick={() => onRemoveItem(item.dish.id)}
+                  >
+                    Удалить
+                  </button>
+                </article>
+              ))}
+            </div>
+          </>
+        ) : (
+          <p className="card-subtext">Вы ещё не оформили заказ.</p>
+        )}
       </section>
       <section className="section section--sticky-footer">
         <div className="total-row">
           <span>Итого:</span>
           <span className="total-value">{total} ₽</span>
         </div>
-        <button className="btn btn-secondary btn-block" onClick={onClear}>
-          Удалить заказ
-        </button>
+        {order && order.items.length > 0 && (
+          <button className="btn btn-secondary btn-block" onClick={onClear}>
+            Удалить заказ
+          </button>
+        )}
+      </section>
+
+      <section className="section">
+        <h2 className="section-title">Общий заказ на сегодня</h2>
+        {settings?.closeAt && (
+          <p className="section-subtitle">
+            Заказ будет закрыт для изменений в {settings.closeAt}
+          </p>
+        )}
+        {summary && summary.items.length > 0 ? (
+          <>
+            <div className="cards-list">
+              {summary.items.map((item) => (
+                <article key={item.dish.id} className="card card--order">
+                  <div className="card-order-main">
+                    <h3 className="card-title">{item.dish.name}</h3>
+                    <p className="card-subtext">
+                      {item.dish.price} ₽ × {item.quantity}
+                    </p>
+                  </div>
+                </article>
+              ))}
+            </div>
+            <div className="section-footer">
+              <div className="total-row">
+                <span>Сумма без скидки:</span>
+                <span className="total-value">{summary.baseTotal} ₽</span>
+              </div>
+              {summary.discountPercent > 0 && (
+                <div className="total-row">
+                  <span>Скидка {summary.discountPercent}%:</span>
+                  <span className="total-value">−{summary.discountAmount} ₽</span>
+                </div>
+              )}
+              {summary.deliveryFee > 0 && (
+                <div className="total-row">
+                  <span>Доставка:</span>
+                  <span className="total-value">+{summary.deliveryFee} ₽</span>
+                </div>
+              )}
+              <div className="total-row total-row--accent">
+                <span>Итого общий заказ:</span>
+                <span className="total-value">{summary.finalTotal} ₽</span>
+              </div>
+            </div>
+          </>
+        ) : (
+          <p className="card-subtext">Общий заказ за сегодня пока пуст.</p>
+        )}
       </section>
     </div>
   );
@@ -604,15 +711,32 @@ interface AdminViewProps {
   allowedUsers: string[];
   onAddUser: (userId: string) => void;
   adminUser: string | null;
+  settings: OrderSettings | null;
+  onUpdateSettings: (settings: OrderSettings) => void;
 }
 
 const AdminView: React.FC<AdminViewProps> = ({
   isAdmin,
   allowedUsers,
   onAddUser,
-  adminUser
+  adminUser,
+  settings,
+  onUpdateSettings
 }) => {
   const [newUser, setNewUser] = useState("");
+  const [discountPercent, setDiscountPercent] = useState(
+    settings?.discountPercent ?? 0
+  );
+  const [deliveryFee, setDeliveryFee] = useState(
+    settings?.deliveryFee ?? 0
+  );
+  const [closeAt, setCloseAt] = useState<string>(settings?.closeAt ?? "");
+
+  useEffect(() => {
+    setDiscountPercent(settings?.discountPercent ?? 0);
+    setDeliveryFee(settings?.deliveryFee ?? 0);
+    setCloseAt(settings?.closeAt ?? "");
+  }, [settings]);
 
   if (!isAdmin) {
     return (
@@ -656,6 +780,59 @@ const AdminView: React.FC<AdminViewProps> = ({
               Добавить
             </button>
           </div>
+        </div>
+      </section>
+      <section className="section">
+        <h3 className="section-title">Настройки общего заказа</h3>
+        <div className="card card--admin-form">
+          <div className="field-group">
+            <label className="field-label" htmlFor="discount">
+              Скидка, %:
+            </label>
+            <input
+              id="discount"
+              type="number"
+              className="input"
+              value={discountPercent}
+              onChange={(e) => setDiscountPercent(Number(e.target.value) || 0)}
+            />
+          </div>
+          <div className="field-group">
+            <label className="field-label" htmlFor="delivery">
+              Доставка, ₽:
+            </label>
+            <input
+              id="delivery"
+              type="number"
+              className="input"
+              value={deliveryFee}
+              onChange={(e) => setDeliveryFee(Number(e.target.value) || 0)}
+            />
+          </div>
+          <div className="field-group">
+            <label className="field-label" htmlFor="closeAt">
+              Время закрытия заказа:
+            </label>
+            <input
+              id="closeAt"
+              type="time"
+              className="input"
+              value={closeAt}
+              onChange={(e) => setCloseAt(e.target.value)}
+            />
+          </div>
+          <button
+            className="btn btn-primary btn-block"
+            onClick={() => {
+              onUpdateSettings({
+                discountPercent,
+                deliveryFee,
+                closeAt: closeAt || null
+              });
+            }}
+          >
+            Сохранить настройки
+          </button>
         </div>
       </section>
       <section className="section">
