@@ -1,6 +1,25 @@
-import type { CategoryId, Dish, CartItem, Order } from "../../backend/mockData";
+// Базовые типы домена (скопированы из backend/mockData, чтобы отвязать фронт от прямого импорта)
+export type CategoryId = "soups" | "salads" | "pasta" | "hot" | "grill";
 
-export type { CategoryId, Dish, CartItem, Order };
+export interface Dish {
+  id: string;
+  name: string;
+  description: string;
+  price: number;
+  categoryId: CategoryId;
+}
+
+export interface CartItem {
+  dish: Dish;
+  quantity: number;
+}
+
+export interface Order {
+  id: string;
+  items: CartItem[];
+  createdAt: string;
+  status: "draft" | "placed";
+}
 
 // Типы для Telegram Web App API
 export interface TelegramUser {

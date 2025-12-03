@@ -1,6 +1,11 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { categories, dishes, allowedUsersMock } from "../../backend/mockData";
-import type { CartItem, Dish, Order, TelegramUser } from "./types";
+import type {
+  CartItem,
+  Dish,
+  Order,
+  CategoryId,
+  TelegramUser
+} from "./types";
 
 type TabId = "menu" | "cart" | "currentOrder" | "admin";
 
@@ -87,13 +92,19 @@ const isSameUser = (user1: string, user2: string): boolean => {
   return normalizeUserIdentifier(user1) === normalizeUserIdentifier(user2);
 };
 
+const API_BASE_URL =
+  (import.meta.env.VITE_API_URL as string | undefined) ||
+  "http://localhost:4000";
+
 const createInitialOrder = (): Order | null => null;
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<TabId>("menu");
   const [cart, setCart] = useState<CartItem[]>([]);
   const [currentOrder, setCurrentOrder] = useState<Order | null>(createInitialOrder);
-  const [allowedUsers, setAllowedUsers] = useState<string[]>(allowedUsersMock);
+  const [allowedUsers, setAllowedUsers] = useState<string[]>([]);
+  const [categories, setCategories] = useState<{ id: CategoryId; name: string }[]>([]);
+  const [dishes, setDishes] = useState<Dish[]>([]);
 
   // Инициализация Telegram Web App
   useEffect(() => {
@@ -102,6 +113,44 @@ export const App: React.FC = () => {
       // Расширяем приложение на весь экран
       window.Telegram?.WebApp?.expand();
     }
+  }, []);
+
+  // Загрузка данных с бэкенда
+  useEffect(() => {
+    const fetchData = async () => {
+      try {
+        const [catsRes, dishesRes, allowedRes, latestOrderRes] =
+          await Promise.all([
+            fetch(`${API_BASE_URL}/api/categories`),
+            fetch(`${API_BASE_URL}/api/dishes`),
+            fetch(`${API_BASE_URL}/api/allowed-users`),
+            fetch(`${API_BASE_URL}/api/orders/latest`)
+          ]);
+
+        if (!catsRes.ok || !dishesRes.ok || !allowedRes.ok || !latestOrderRes.ok) {
+          // eslint-disable-next-line no-console
+          console.error("Ошибка загрузки данных с бэкенда");
+          return;
+        }
+
+        const cats = (await catsRes.json()) as { id: CategoryId; name: string }[];
+        const dishList = (await dishesRes.json()) as Dish[];
+        const allowed = (await allowedRes.json()) as string[];
+        const latestOrder = (await latestOrderRes.json()) as Order | null;
+
+        setCategories(cats);
+        setDishes(dishList);
+        setAllowedUsers(allowed);
+        if (latestOrder && latestOrder.items.length > 0) {
+          setCurrentOrder(latestOrder);
+        }
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("Ошибка запроса к API", e);
+      }
+    };
+
+    fetchData();
   }, []);
 
   const currentUser = useMemo(getCurrentUser, []);
@@ -150,16 +199,34 @@ export const App: React.FC = () => {
 
   const handlePlaceOrder = () => {
     if (cart.length === 0) return;
-    const now = new Date().toISOString();
-    const newOrder: Order = {
-      id: `order-${now}`,
-      items: cart,
-      createdAt: now,
-      status: "placed"
+    const place = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/orders`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items: cart.map((item) => ({
+              dishId: item.dish.id,
+              quantity: item.quantity
+            }))
+          })
+        });
+        if (!res.ok) {
+          // eslint-disable-next-line no-console
+          console.error("Ошибка создания заказа");
+          return;
+        }
+        const created = (await res.json()) as Order;
+        setCurrentOrder(created);
+        setCart([]);
+        setActiveTab("currentOrder");
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("Ошибка запроса при создании заказа", e);
+      }
     };
-    setCurrentOrder(newOrder);
-    setCart([]);
-    setActiveTab("currentOrder");
+
+    void place();
   };
 
   const handleRemoveItemFromOrder = (dishId: string) => {
@@ -174,14 +241,55 @@ export const App: React.FC = () => {
   };
 
   const handleClearOrder = () => {
-    setCurrentOrder(null);
+    if (!currentOrder) {
+      return;
+    }
+
+    const clear = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/orders/${currentOrder.id}`, {
+          method: "DELETE"
+        });
+        if (!res.ok) {
+          // eslint-disable-next-line no-console
+          console.error("Ошибка удаления заказа");
+          return;
+        }
+        setCurrentOrder(null);
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("Ошибка запроса при удалении заказа", e);
+      }
+    };
+
+    void clear();
   };
 
   const handleAdminAddUser = (userId: string) => {
     if (!userId.trim()) return;
-    setAllowedUsers((prev) =>
-      prev.includes(userId.trim()) ? prev : [...prev, userId.trim()]
-    );
+    const toAdd = userId.trim();
+    const add = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/allowed-users`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ userId: toAdd })
+        });
+        if (!res.ok) {
+          // eslint-disable-next-line no-console
+          console.error("Ошибка добавления пользователя");
+          return;
+        }
+        setAllowedUsers((prev) =>
+          prev.includes(toAdd) ? prev : [...prev, toAdd]
+        );
+      } catch (e) {
+        // eslint-disable-next-line no-console
+        console.error("Ошибка запроса при добавлении пользователя", e);
+      }
+    };
+
+    void add();
   };
 
   const totalCartPrice = cart.reduce(
@@ -231,7 +339,11 @@ export const App: React.FC = () => {
 
       <main className="app-main">
         {activeTab === "menu" && (
-          <MenuView dishes={dishes} onAddToCart={handleAddToCart} />
+          <MenuView
+            categories={categories}
+            dishes={dishes}
+            onAddToCart={handleAddToCart}
+          />
         )}
         {activeTab === "cart" && (
           <CartView
@@ -304,11 +416,16 @@ export const App: React.FC = () => {
 };
 
 interface MenuViewProps {
+  categories: { id: CategoryId; name: string }[];
   dishes: Dish[];
   onAddToCart: (dish: Dish) => void;
 }
 
-const MenuView: React.FC<MenuViewProps> = ({ dishes, onAddToCart }) => {
+const MenuView: React.FC<MenuViewProps> = ({
+  categories,
+  dishes,
+  onAddToCart
+}) => {
   return (
     <div className="view">
       {categories.map((cat) => {
